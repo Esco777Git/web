@@ -140,6 +140,7 @@ GLYPH_LEVEL = 1.15
 BACKGROUND_CENTER = (9, 12, 25)               # sRGB, near black with some blue
 BACKGROUND_EDGE = (4, 5, 12)
 VIGNETTE = 0.42
+DITHER = 0.7                                  # noise strength in 8-bit steps
 BLOOM_WEIGHTS = (0.050, 0.050, 0.045, 0.036, 0.028, 0.020)  # fine -> wide
 
 FONT_CANDIDATES = [
@@ -471,10 +472,14 @@ class Renderer:
         self.background = ((1 - edge) * to_linear(BACKGROUND_CENTER)
                            + edge * to_linear(BACKGROUND_EDGE)).astype(np.float32)
         self.vignette = (1 - VIGNETTE * edge).astype(np.float32)
-        # Triangular noise, about +-1 step of 8 bits: this removes banding.
-        # The pattern is the same in every frame, so it compresses well.
-        noise = rng.random((self.h, self.w)) + rng.random((self.h, self.w)) - 1
-        self.dither = (noise + 0.5).astype(np.float32)[:, :, None]
+        # Dither: faint noise, below one 8-bit step, that hides banding. Its
+        # grain is about 2 px wide and differs per colour channel, so it also
+        # survives H.264 and the half-resolution colour of yuv420p. The pattern
+        # is the same in every frame, which keeps the file small.
+        noise = rng.normal(size=(self.h, self.w, 3)).astype(np.float32)
+        noise += np.roll(noise, 1, axis=0)
+        noise += np.roll(noise, 1, axis=1)
+        self.dither = DITHER * noise / noise.std() + 0.5
 
     def _init_stars(self, rng):
         n = N_STARS
@@ -1200,8 +1205,11 @@ def encoder_command(ffmpeg, width, height, fps, path):
         "-vf", "scale=out_color_matrix=bt709:out_range=tv",
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(CRF),
         "-preset", "medium",
-        # Spend more bits on dark areas: keeps the background free of bands.
-        "-x264-params", "aq-mode=3:aq-strength=0.9",
+        # Spend more bits on dark areas and keep the dither noise, otherwise
+        # the encoder smooths the background into visible bands.
+        "-x264-params", "aq-mode=3:aq-strength=1.0:chroma-qp-offset=-6:"
+                        "deadzone-inter=6:deadzone-intra=6:no-dct-decimate=1:"
+                        "deblock=-2,-2:psy-rd=1.0,0.2",
         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
         "-color_range", "tv", "-movflags", "+faststart", path,
     ]
