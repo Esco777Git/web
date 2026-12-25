@@ -1,0 +1,4 @@
+__pycache__/
+# Rendered output of black_hole.py
+black_hole*.mp4
+black_hole*.png
